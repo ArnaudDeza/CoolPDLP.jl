@@ -199,7 +199,7 @@ end
                 "PDHG" => () -> PDHG(; max_kkt_passes = 1000),
                 "PDLP" => () -> PDLP(; max_kkt_passes = 5000),
                 "PDLP, Float64 KKT errors of Float32 iterates" =>
-                    () -> PDLP(Float32; kkt_type = Float64, max_kkt_passes = 5000),
+                () -> PDLP(Float32; kkt_type = Float64, max_kkt_passes = 5000),
             ),
             milp in (milps[1], milp_batch)
         algo = alg()
