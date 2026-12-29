@@ -339,6 +339,16 @@ end
             CoolPDLP.KKTErrors(sol64), CoolPDLP.Scratch(sol64), sol64, milp,
             CoolPDLP.termination_rule(algo)...
         )
-        @test stats.err ≈ err64 rtol = 1.0e-2
+        # The reductions use Float64, but the products and unscaling use Float32.
+        # Allow for that rounding in each residual relative to its own scale.
+        err = stats.err
+        for (r, s, r64, s64) in (
+                (err.primal, err.primal_scale, err64.primal, err64.primal_scale),
+                (err.dual, err.dual_scale, err64.dual, err64.dual_scale),
+                (err.gap, err.gap_scale, err64.gap, err64.gap_scale),
+            )
+            @test s ≈ s64 rtol = sqrt(eps(Float32))
+            @test r / s ≈ r64 / s64 rtol = 1.0e-2 atol = eps(Float32)
+        end
     end
 end
