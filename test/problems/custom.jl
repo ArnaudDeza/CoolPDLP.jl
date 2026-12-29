@@ -212,6 +212,8 @@ end
         @test stats.kkt_passes == stats_ref.kkt_passes
         @test stats.err ≈ stats_ref.err rtol = 0
         @test eltype(stats.err.gap) === algo.generic.kkt_type
+        @test eltype(stats.primal_ray_error) === eltype(sol.x)
+        @test eltype(stats.dual_ray_error) === eltype(sol.y)
         @test termination_status(stats) == termination_status(stats_ref)
         # Each Krylov cycle takes one more transpose product than forward products.
         preprocessed, _ = CoolPDLP.preprocess(CountingLP(milp), PrimalDualSolution(milp), algo)

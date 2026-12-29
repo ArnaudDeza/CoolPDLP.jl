@@ -110,7 +110,9 @@ Certificate error of a ray: `violation * scale / objective` if `objective` is po
 """
 @inline function ray_error(violation, scale, objective, objective_abs, tol)
     qualifies = (objective > zero(objective)) & (objective >= tol * objective_abs)
-    return ifelse(qualifies, (violation / objective) * scale, oftype(violation, Inf))
+    # The KKT scale can be more precise than the ray workspace.
+    error = oftype(violation, (violation / objective) * scale)
+    return ifelse(qualifies, error, oftype(violation, Inf))
 end
 
 """
@@ -212,7 +214,7 @@ function dual_ray_error!!(
     ws.t3 = broadcast!!(+, ws.t3, ws.t3, ws.t4)
     ws.t5 = colnorm!!(ws.t5, @. scratch.z = inv(d2) * At_y)
     ws.t4 = broadcast!!(ws.t4, ws.t4, ws.t5, bound_norm, bound_scale) do ra, rn, bn, b
-        bn + ifelse(rn > zero(rn), ra / (b * rn), zero(ra))
+        oftype(ra, bn + ifelse(rn > zero(rn), ra / (b * rn), zero(ra)))
     end
     # back to the original problem (see `kkt_errors!`): `Aᵀy` scales like `γ` and the dual
     # objective like `β γ`
