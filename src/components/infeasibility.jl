@@ -119,19 +119,21 @@ end
 Fill `cand` with the projected difference `to - from` (or `to` itself if `from` is `nothing`).
 """
 function form_candidate!(
-        cand::PrimalDualSolution, to::PrimalDualSolution, from::PrimalDualSolution, milp::MILP,
-        active,
+        cand::PrimalDualSolution, to::PrimalDualSolution, from::PrimalDualSolution,
+        milp::AbstractMILP, active,
     )
-    (; lv, uv, lc, uc) = milp
+    lv, uv = variable_lower(milp), variable_upper(milp)
+    lc, uc = constraint_lower(milp), constraint_upper(milp)
     masked_broadcast!((t, f, l, u) -> project_primal_ray(t - f, l, u), cand.x, active, to.x, from.x, lv, uv)
     masked_broadcast!((t, f, l, u) -> project_dual_ray(t - f, l, u), cand.y, active, to.y, from.y, lc, uc)
     return cand
 end
 
 function form_candidate!(
-        cand::PrimalDualSolution, to::PrimalDualSolution, ::Nothing, milp::MILP, active,
+        cand::PrimalDualSolution, to::PrimalDualSolution, ::Nothing, milp::AbstractMILP, active,
     )
-    (; lv, uv, lc, uc) = milp
+    lv, uv = variable_lower(milp), variable_upper(milp)
+    lc, uc = constraint_lower(milp), constraint_upper(milp)
     masked_broadcast!(project_primal_ray, cand.x, active, to.x, lv, uv)
     masked_broadcast!(project_dual_ray, cand.y, active, to.y, lc, uc)
     return cand
@@ -150,10 +152,11 @@ to `stats.ray_passes`).
 """
 function primal_ray_error!!(
         dest::BatchedNumber, ws::InfeasibilityWorkspace, scratch::Scratch,
-        d::AbstractVecOrMat, milp::MILP, cost_scale::BatchedNumber, tol::Number,
+        d::AbstractVecOrMat, milp::AbstractMILP, cost_scale::BatchedNumber, tol::Number,
     )
-    (; c, A, lc, uc, D1, bound_scale, obj_scale) = milp
-    Ad = mul!(scratch.y, A, d)
+    c, lc, uc = objective_vector(milp), constraint_lower(milp), constraint_upper(milp)
+    d1, bound_scale = row_scaling(milp), bound_scaling(milp)
+    Ad = mul_A!(scratch.y, milp, d)
     viol = @. scratch.y = primal_ray_violation(Ad, lc, uc)
     # each term is brought back to the original problem (see `kkt_errors!`): for a ray `d` of
     # the rescaled problem, `d / β` is one of the original problem, `A d` scales like `β`
@@ -161,11 +164,12 @@ function primal_ray_error!!(
     # leaves out the diagonal scalings `D1` and `D2`
     dest = colnorm!!(dest, viol)
     dest = broadcast!!(/, dest, dest, bound_scale)
-    ws.t1 = colnorm!!(ws.t1, @. scratch.y = inv(D1.diag) * viol)
+    ws.t1 = colnorm!!(ws.t1, @. scratch.y = inv(d1) * viol)
     ws.t1 = broadcast!!(/, ws.t1, ws.t1, bound_scale)
     ws.t1 = broadcast!!(max, ws.t1, ws.t1, dest)
     ws.t2 = colsum!!(ws.t2, @. scratch.x = c * d)
     ws.t3 = colsum!!(ws.t3, @. scratch.x = abs(c * d))
+    obj_scale = objective_scaling(milp)
     return broadcast!!(dest, ws.t1, cost_scale, ws.t2, ws.t3, bound_scale, obj_scale) do v, s, o, oa, b, g
         ray_error(v, s, -o / (b * g), oa / (b * g), tol)
     end
@@ -189,22 +193,24 @@ Costs one multiplication by `Aᵀ`.
 """
 function dual_ray_error!!(
         dest::BatchedNumber, ws::InfeasibilityWorkspace, scratch::Scratch,
-        y::AbstractVecOrMat, milp::MILP, bound_norm::BatchedNumber, tol::Number,
+        y::AbstractVecOrMat, milp::AbstractMILP, bound_norm::BatchedNumber, tol::Number,
     )
-    (; lv, uv, At, lc, uc, D2, bound_scale, obj_scale) = milp
-    # literals rather than `-one(T)` and `zero(T)`, which are traced under Reactant
-    r = mul!(scratch.x, At, y, -1, false)
-    viol = @. scratch.z = dual_ray_violation(r, lv, uv)
+    lv, uv = variable_lower(milp), variable_upper(milp)
+    lc, uc = constraint_lower(milp), constraint_upper(milp)
+    d2, bound_scale, obj_scale = column_scaling(milp), bound_scaling(milp), objective_scaling(milp)
+    # the reduced cost of the ray is `r = -Aᵀy`
+    At_y = mul_At!(scratch.x, milp, y)
+    viol = @. scratch.z = dual_ray_violation(-At_y, lv, uv)
     ws.t4 = colnorm!!(ws.t4, viol)
-    ws.t1 = colnorm!!(ws.t1, @. scratch.z = inv(D2.diag) * viol)
+    ws.t1 = colnorm!!(ws.t1, @. scratch.z = inv(d2) * viol)
     ws.t1 = broadcast!!(max, ws.t1, ws.t1, ws.t4)
     ws.t2 = colsum!!(ws.t2, @. scratch.y = bound_term(y, lc, uc))
-    ws.t3 = colsum!!(ws.t3, @. scratch.z = bound_term(r, lv, uv))
+    ws.t3 = colsum!!(ws.t3, @. scratch.z = bound_term(-At_y, lv, uv))
     ws.t2 = broadcast!!(+, ws.t2, ws.t2, ws.t3)
     ws.t3 = colsum!!(ws.t3, @. scratch.y = bound_term_abs(y, lc, uc))
-    ws.t4 = colsum!!(ws.t4, @. scratch.z = bound_term_abs(r, lv, uv))
+    ws.t4 = colsum!!(ws.t4, @. scratch.z = bound_term_abs(-At_y, lv, uv))
     ws.t3 = broadcast!!(+, ws.t3, ws.t3, ws.t4)
-    ws.t5 = colnorm!!(ws.t5, @. scratch.z = inv(D2.diag) * r)
+    ws.t5 = colnorm!!(ws.t5, @. scratch.z = inv(d2) * At_y)
     ws.t4 = broadcast!!(ws.t4, ws.t4, ws.t5, bound_norm, bound_scale) do ra, rn, bn, b
         bn + ifelse(rn > zero(rn), ra / (b * rn), zero(ra))
     end
@@ -246,7 +252,7 @@ disabled (`infeasibility_tol === nothing`), a choice made from the types.
 """
 function infeasibility_check!(
         stats::ConvergenceStats, infeas::InfeasibilityWorkspace, scratch::Scratch,
-        (to1, from1)::Tuple, (to2, from2)::Tuple, milp::MILP, tol::Number, active,
+        (to1, from1)::Tuple, (to2, from2)::Tuple, milp::AbstractMILP, tol::Number, active,
     )
     (; ray, cand) = infeas
     (; primal_scale, dual_scale) = stats.err
@@ -273,7 +279,7 @@ function infeasibility_check!(
 end
 
 function infeasibility_check!(
-        ::ConvergenceStats, ::InfeasibilityWorkspace, ::Scratch, ::Tuple, ::Tuple, ::MILP, ::Nothing, ::Any,
+        ::ConvergenceStats, ::InfeasibilityWorkspace, ::Scratch, ::Tuple, ::Tuple, ::AbstractMILP, ::Nothing, ::Any,
     )
     return nothing
 end
@@ -285,15 +291,17 @@ Copy the rays of `infeas` into `stats.ray`, back in the original (unscaled) spac
 certifies the status of an instance is copied: the dual ray if it is `MOI.INFEASIBLE`, the primal ray
 if it is `MOI.DUAL_INFEASIBLE`. The others are zero.
 """
-function export_certificate!(stats::ConvergenceStats, infeas::InfeasibilityWorkspace, milp::MILP)
-    (; D1, D2) = milp
+function export_certificate!(
+        stats::ConvergenceStats, infeas::InfeasibilityWorkspace, milp::AbstractMILP,
+    )
+    d1, d2 = row_scaling(milp), column_scaling(milp)
     # rays are directions: the bound and objective rescaling only changes their length
     status = transpose(stats.instance_status_code)
     primal_infeasible, dual_infeasible = status_code(MOI.INFEASIBLE), status_code(MOI.DUAL_INFEASIBLE)
-    broadcast!(stats.ray.x, D2.diag, infeas.ray.x, status) do d, r, s
+    broadcast!(stats.ray.x, d2, infeas.ray.x, status) do d, r, s
         ifelse(s == dual_infeasible, d * r, zero(r))
     end
-    broadcast!(stats.ray.y, D1.diag, infeas.ray.y, status) do d, r, s
+    broadcast!(stats.ray.y, d1, infeas.ray.y, status) do d, r, s
         ifelse(s == primal_infeasible, d * r, zero(r))
     end
     return nothing

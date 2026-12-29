@@ -48,9 +48,10 @@ Compute the value of the objective of `milp` at solution vector `x`, constant in
 If `milp` was preconditioned, `x` must be in its scaled space, and the value is that of the original
 problem.
 """
-function objective_value(x, milp::MILP)
-    # the diagonal scalings cancel out in `cᵀx`, the bound and objective rescaling does not
-    return coldot(x, milp.c) ./ (milp.bound_scale .* milp.obj_scale) .+ milp.c0
+function objective_value(x, milp::AbstractMILP)
+    # Diagonal scalings cancel in cᵀx, but bound and objective rescaling do not.
+    scales = bound_scaling(milp) .* objective_scaling(milp)
+    return coldot(x, objective_vector(milp)) ./ scales .+ objective_constant(milp)
 end
 
 """
@@ -164,13 +165,24 @@ end
     PrimalDualSolution(milp)
 
 Build the zero solution of `milp`, with one column per instance if `milp` is batched.
+
+The arrays are allocated like [`variable_lower`](@ref) and [`constraint_lower`](@ref), which
+must therefore be arrays: a problem type whose bounds are numbers defines its own method.
 """
-function PrimalDualSolution(milp::MILP)
+function PrimalDualSolution(milp::AbstractMILP)
     batched = Val(isbatched(milp))
     nbinst = nbinstances(milp)
+    lv, lc = variable_lower(milp), constraint_lower(milp)
+    if !(lv isa AbstractVecOrMat && lc isa AbstractVecOrMat)
+        throw(
+            ArgumentError(
+                "`PrimalDualSolution(milp)` needs array bounds to allocate the iterates like them, got $(typeof(lv)) and $(typeof(lc)): define `PrimalDualSolution(::$(nameof(typeof(milp))))` or pass a starting point to `solve`"
+            )
+        )
+    end
     return PrimalDualSolution(
-        batched_zeros(milp.lv, nbvar(milp), nbinst, batched),
-        batched_zeros(milp.lc, nbcons(milp), nbinst, batched),
+        batched_zeros(lv, nbvar(milp), nbinst, batched),
+        batched_zeros(lc, nbcons(milp), nbinst, batched),
     )
 end
 
