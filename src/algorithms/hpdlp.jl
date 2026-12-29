@@ -408,6 +408,17 @@ function halpern_combine!(
 end
 
 """
+    primal_inner_product!!(dest, Δx, At_Δy, milp)
+
+Compute the global primal inner product `⟨Δx, Aᵀ Δy⟩` across columns of `Δx` and `At_Δy`,
+storing the result in `dest` (for batched problems) or returning a scalar (for single problems).
+
+Implementations may overwrite `At_Δy` as elementwise scratch storage. Distributed problem
+types override this hook to reduce the local inner product across ranks.
+"""
+primal_inner_product!!(dest, Δx, At_Δy, ::AbstractMILP) = colsum!!(dest, @. At_Δy = Δx * At_Δy)
+
+"""
     fixed_point_error!!(dest, scratch, z, Tz, milp, step_sizes)
 
 Compute the fixed-point residual `‖z - T(z)‖_P` in the norm of the PDHG preconditioner, scaled
@@ -436,7 +447,7 @@ function fixed_point_error!!(
     dest = batched_apply!!(dest, Δx_norm, Δy_norm, ω) do a, b, w
         w * a^2 + b^2 / w
     end
-    cross = colsum!!(scratch.b1, @. At_Δy = Δx * At_Δy)
+    cross = primal_inner_product!!(scratch.b1, Δx, At_Δy, milp)
     return batched_apply!!(dest, dest, cross, η) do movement, cross, η
         sqrt(max(movement + 2η * cross, zero(movement)))
     end

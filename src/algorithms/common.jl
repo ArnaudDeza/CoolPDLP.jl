@@ -414,7 +414,7 @@ function solve_state(
     state = initialize(milp, sol, algo; starting_time)
     trivial_solve = (
         try_solve_crossed_bounds!(state, milp) ||
-            (nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo))
+            (sync_all(nbcons(milp) == 0, milp) && try_solve_noconstraints!(state, milp, algo))
     )
     if !trivial_solve
         solve!(state, milp, algo)
@@ -430,6 +430,41 @@ Convert an optional tolerance to `T`, keeping `nothing` as is.
 convert_tol(::Type{T}, tol::Number) where {T} = convert(T, tol)
 convert_tol(::Type, ::Nothing) = nothing
 
+"""
+    sync_any(cond, milp)
+
+Synchronize a boolean condition (scalar `Bool` or per-instance vector of `Bool`) via logical
+OR across distributed ranks. For single-rank problems, returns `cond` unchanged.
+"""
+sync_any(cond, ::AbstractMILP) = cond
+
+"""
+    sync_all(ok, milp)
+
+Synchronize a boolean condition via logical AND across distributed ranks. For
+single-rank problems, returns `ok` unchanged.
+"""
+sync_all(ok, ::AbstractMILP) = ok
+
+"""
+    sync_termination!(stats, must_terminate, milp)
+
+Synchronize termination state across distributed ranks and return the agreed
+`must_terminate` flag. Implementations should synchronize `stats.termination_status_code`
+and, for batched problems, `stats.instance_status_code` and `stats.active` so every rank
+freezes the same instances and exits on the same iteration.
+"""
+sync_termination!(stats, must_terminate, ::AbstractMILP) = must_terminate
+
+"""
+    sync_restart!(do_restart, restart_from_avg, milp) -> (do_restart, restart_from_avg)
+
+Synchronize the PDLP restart decision (`do_restart`, scalar or per-instance mask) and
+candidate selection (`restart_from_avg`, scalar or per-instance mask) across distributed
+ranks, returning both values so callers can reassign scalar and batched fields uniformly.
+"""
+sync_restart!(do_restart, restart_from_avg, ::AbstractMILP) = (do_restart, restart_from_avg)
+
 function try_solve_noconstraints!(state::AbstractState, milp::AbstractMILP, algo::Algorithm)
     c, lv, uv = objective_vector(milp), variable_lower(milp), variable_upper(milp)
     (; sol) = state
@@ -441,10 +476,10 @@ function try_solve_noconstraints!(state::AbstractState, milp::AbstractMILP, algo
     box_feasible = all(lv .<= uv)
     bounded_below = !any(@. (c > 0) & isinf(lv))
     bounded_above = !any(@. (c < 0) & isinf(uv))
-    if box_feasible && bounded_below && bounded_above
+    if sync_all(box_feasible && bounded_below && bounded_above, milp)
         @. sol.x = ifelse(c > 0, lv, ifelse(c < 0, uv, clamp(zero(eltype(lv)), lv, uv)))
         kkt_errors!(state.stats.err, state.scratch, sol, milp, termination_rule(algo)...)
-        state.stats.time_elapsed = current_time() - state.stats.starting_time
+        state.stats.time_elapsed = sync_elapsed_time(current_time() - state.stats.starting_time, milp)
         state.stats.termination_status_code = status_code(MOI.OPTIMAL)
         state.stats.instance_status_code = batched_fill(
             state.stats.instance_status_code, status_code(MOI.OPTIMAL)
@@ -470,7 +505,7 @@ function try_solve_crossed_bounds!(state::AbstractState, milp::AbstractMILP)
     lv, uv = variable_lower(milp), variable_upper(milp)
     lc, uc = constraint_lower(milp), constraint_upper(milp)
     (; stats) = state
-    crossed = batched_any(lv .> uv) .| batched_any(lc .> uc)
+    crossed = sync_any(batched_any(lv .> uv) .| batched_any(lc .> uc), milp)
     infeasible = status_code(MOI.INFEASIBLE)
     stats.instance_status_code = batched_apply!!(
         (cr, code) -> ifelse(cr, infeasible, code),
@@ -478,7 +513,7 @@ function try_solve_crossed_bounds!(state::AbstractState, milp::AbstractMILP)
     )
     freeze_terminated!(stats)
     batched_all(identity, crossed) || return false
-    stats.time_elapsed = current_time() - stats.starting_time
+    stats.time_elapsed = sync_elapsed_time(current_time() - stats.starting_time, milp)
     stats.termination_status_code = infeasible
     return true
 end
@@ -523,7 +558,7 @@ function termination_check!(
         algo::Algorithm
     )
     (; sol, scratch, stats) = state
-    update_time_elapsed!(stats, algo.generic.time_limit)
+    update_time_elapsed!(stats, algo.generic.time_limit, milp)
     kkt_errors!(stats.err, scratch, sol, milp, termination_rule(state, algo)...)
     stats.extra_products += 2
     # dispatches to a no-op when the detection is disabled (`infeasibility_tol === nothing`): that
@@ -533,7 +568,8 @@ function termination_check!(
         algo.termination.infeasibility_tol, active_mask(stats),
     )
     record_error_history!(stats, algo.generic.record_error_history)
-    return set_termination_status!!(stats, scratch.e1, algo.termination, algo.generic.time_limit)
+    must_terminate = set_termination_status!!(stats, scratch.e1, algo.termination, algo.generic.time_limit)
+    return sync_termination!(stats, must_terminate, milp)
 end
 
 """

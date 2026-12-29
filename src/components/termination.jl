@@ -12,7 +12,15 @@ of the compiled loop.
 current_time() = time()
 
 """
-    update_time_elapsed!(stats, time_limit)
+    sync_elapsed_time(elapsed, milp)
+
+Return the elapsed time in seconds. A distributed problem can broadcast the time of
+one rank so that all ranks stop at the same time limit.
+"""
+sync_elapsed_time(elapsed, ::AbstractMILP) = elapsed
+
+"""
+    update_time_elapsed!(stats, time_limit, milp)
 
 Set `stats.time_elapsed` to the time elapsed since `stats.starting_time`.
 
@@ -22,9 +30,10 @@ traces the time limit (in [`GenericParameters`](@ref)) as a constant, so without
 callback is never emitted. The elapsed time of such a compiled solve is then left at its
 initial value.
 """
-function update_time_elapsed!(stats, time_limit)
+function update_time_elapsed!(stats, time_limit, milp::AbstractMILP)
     within_compile() && isinf(time_limit) && return nothing
-    stats.time_elapsed = current_time() - stats.starting_time
+    elapsed = current_time() - stats.starting_time
+    stats.time_elapsed = sync_elapsed_time(elapsed, milp)
     return nothing
 end
 

@@ -82,6 +82,7 @@ export instance, nbinstances, isbatched
 @public safeprod_left, positive_part, negative_part, combine
 @public colnorm!!, colsum!!, masked_broadcast!, masked_copyto!, spectral_norm
 @public operator_norm, primal_weight_init, primal_step_norm!!, dual_step_norm!!
+@public primal_inner_product!!, sync_elapsed_time, sync_any, sync_all, sync_termination!, sync_restart!
 @public original_solution, perform_conversion, require_default_preprocessing
 @public check_problem_interface, InterfaceReport, InterfaceCheck, passed
 export PrimalDualSolution
