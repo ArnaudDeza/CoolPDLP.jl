@@ -245,7 +245,13 @@ function restart_check!(
     # the four KKT errors of `best_error!!`, two products each
     state.stats.extra_products += 8
 
-    return should_restart(restart_stats, iteration, algo.restart)
+    do_restart, restart_from_avg = sync_restart!(
+        should_restart(restart_stats, iteration, algo.restart),
+        restart_stats.restart_from_avg,
+        milp,
+    )
+    restart_stats.restart_from_avg = restart_from_avg
+    return do_restart
 end
 
 """

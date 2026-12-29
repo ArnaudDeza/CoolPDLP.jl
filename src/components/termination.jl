@@ -12,6 +12,14 @@ of the compiled loop.
 current_time() = time()
 
 """
+    elapsed_time(starting_time, milp)
+
+Return the elapsed wall-clock time in seconds since `starting_time`. Distributed problem
+types override this hook to broadcast rank-0 elapsed time so time-limit checks never deadlock.
+"""
+elapsed_time(starting_time, ::AbstractMILP) = current_time() - starting_time
+
+"""
     update_time_elapsed!(stats, time_limit)
 
 Set `stats.time_elapsed` to the time elapsed since `stats.starting_time`.
@@ -25,6 +33,12 @@ initial value.
 function update_time_elapsed!(stats, time_limit)
     within_compile() && isinf(time_limit) && return nothing
     stats.time_elapsed = current_time() - stats.starting_time
+    return nothing
+end
+
+function update_time_elapsed!(stats, time_limit, milp::AbstractMILP)
+    within_compile() && isinf(time_limit) && return nothing
+    stats.time_elapsed = elapsed_time(stats.starting_time, milp)
     return nothing
 end
 
